@@ -1,5 +1,6 @@
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { connectTelegram, saveGame } from './supabase'
 import './App.css'
 
 const TEN_MINUTES = 10 * 60 * 1000
@@ -75,6 +76,21 @@ function loadGame() {
   }
 }
 
+function normalizeGame(saved) {
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) {
+    return { ...INITIAL }
+  }
+
+  return {
+    ...INITIAL,
+    ...saved,
+    inventory: Array.isArray(saved.inventory) ? saved.inventory : [],
+    equipped: Array.isArray(saved.equipped) ? saved.equipped : [],
+    cases: saved.cases && typeof saved.cases === 'object' ? saved.cases : {},
+    history: Array.isArray(saved.history) ? saved.history : [],
+  }
+}
+
 function App() {
   const [game, setGame] = useState(loadGame)
   const [page, setPage] = useState('home')
@@ -87,7 +103,16 @@ function App() {
   const [notice, setNotice] = useState('')
   const [clock, setClock] = useState(Date.now())
 
+  const [serverStatus, setServerStatus] = useState('connecting')
+  const [serverPlayer, setServerPlayer] = useState(null)
+  const [syncStatus, setSyncStatus] = useState('waiting')
+  const [gameReady, setGameReady] = useState(false)
+
+  const saveTimer = useRef(null)
+  const saveQueue = useRef(Promise.resolve())
+
   const telegramUser = window.Telegram?.WebApp?.initDataUnsafe?.user
+
   const playerName = telegramUser?.username
     ? `@${telegramUser.username}`
     : telegramUser?.first_name || 'Player_001'
@@ -111,9 +136,102 @@ function App() {
     setTimeout(() => setNotice(''), 3000)
   }
 
+  // Подключение к Telegram и загрузка облачного сохранения
   useEffect(() => {
-    localStorage.setItem('rarity-world-v2', JSON.stringify(game))
-  }, [game])
+    let cancelled = false
+
+    async function connect() {
+      try {
+        setServerStatus('connecting')
+        setSyncStatus('waiting')
+
+        const result = await connectTelegram()
+
+        if (cancelled) return
+
+        setServerPlayer(result.player || result)
+        setServerStatus('connected')
+
+        const cloudGame = result.game_state
+        const hasCloudSave =
+          cloudGame &&
+          typeof cloudGame === 'object' &&
+          !Array.isArray(cloudGame) &&
+          Object.keys(cloudGame).length > 0
+
+        if (hasCloudSave) {
+          // Если облачное сохранение есть — используем его
+          setGame(normalizeGame(cloudGame))
+          setSyncStatus('synced')
+        } else {
+          // Если облачного сохранения ещё нет — переносим локальный прогресс
+          const localGame = loadGame()
+          setGame(normalizeGame(localGame))
+          setSyncStatus('saving')
+        }
+
+        setGameReady(true)
+      } catch (error) {
+        if (cancelled) return
+
+        console.error('Supabase connection error:', error)
+        setServerStatus('error')
+        setSyncStatus('offline')
+        setGameReady(true)
+        setNotice(error.message || 'Ошибка подключения к серверу')
+      }
+    }
+
+    connect()
+
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // Локальная копия остаётся на устройстве как резервная
+  useEffect(() => {
+    if (!gameReady) return
+
+    try {
+      localStorage.setItem('rarity-world-v2', JSON.stringify(game))
+    } catch (error) {
+      console.error('Local save error:', error)
+    }
+  }, [game, gameReady])
+
+  // Автоматическая отправка изменений в облако
+  useEffect(() => {
+    if (!gameReady || serverStatus !== 'connected') return
+
+    setSyncStatus('saving')
+
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current)
+    }
+
+    const snapshot = JSON.parse(JSON.stringify(game))
+
+    saveTimer.current = setTimeout(() => {
+      saveQueue.current = saveQueue.current
+        .catch(() => {})
+        .then(async () => {
+          try {
+            await saveGame(snapshot)
+            setSyncStatus('synced')
+          } catch (error) {
+            console.error('Cloud save error:', error)
+            setSyncStatus('error')
+          }
+        })
+    }, 800)
+
+    return () => {
+      if (saveTimer.current) {
+        clearTimeout(saveTimer.current)
+      }
+    }
+  }, [game, gameReady, serverStatus])
 
   useEffect(() => {
     function processEconomy() {
@@ -387,8 +505,10 @@ function App() {
 
   function resetGame() {
     if (!confirm('Удалить весь игровой прогресс?')) return
-    localStorage.removeItem('rarity-world-v2')
-    setGame(INITIAL)
+
+    setGame({ ...INITIAL })
+    setResults([])
+    notify('Прогресс сброшен')
   }
 
   function Home() {
@@ -809,6 +929,32 @@ function App() {
               {formattedCoins} <small>COINS</small>
             </strong>
           </div>
+
+          <div style={{ marginTop: 16, fontSize: 13 }}>
+            {serverStatus === 'connecting' && (
+              <span>⏳ Подключаем аккаунт к серверу...</span>
+            )}
+            {serverStatus === 'connected' && (
+              <span style={{ color: '#55b879' }}>● Аккаунт подключён к серверу</span>
+            )}
+            {serverStatus === 'error' && (
+              <span style={{ color: '#ff6464' }}>● Ошибка подключения к серверу</span>
+            )}
+          </div>
+
+          <div style={{ marginTop: 10, fontSize: 13 }}>
+            {syncStatus === 'waiting' && <span>⏳ Ожидание облачного сохранения...</span>}
+            {syncStatus === 'saving' && <span>⏳ Сохраняем прогресс...</span>}
+            {syncStatus === 'synced' && (
+              <span style={{ color: '#55b879' }}>● Прогресс сохранён в облаке</span>
+            )}
+            {syncStatus === 'error' && (
+              <span style={{ color: '#ff6464' }}>● Не удалось сохранить прогресс</span>
+            )}
+            {syncStatus === 'offline' && (
+              <span style={{ color: '#ff6464' }}>● Игра работает без облачного сохранения</span>
+            )}
+          </div>
         </div>
 
         <div className="dashboard-stats">
@@ -859,6 +1005,25 @@ function App() {
           </button>
         </div>
       </header>
+
+      <div style={{
+        textAlign: 'center',
+        fontSize: 12,
+        padding: '6px 10px',
+        color: serverStatus === 'connected'
+          ? syncStatus === 'error'
+            ? '#ff6464'
+            : '#55b879'
+          : serverStatus === 'error'
+            ? '#ff6464'
+            : '#929292'
+      }}>
+        {serverStatus === 'connecting' && '⏳ Подключение к серверу...'}
+        {serverStatus === 'connected' && syncStatus === 'saving' && '⏳ Сохранение прогресса...'}
+        {serverStatus === 'connected' && syncStatus === 'synced' && '● Прогресс сохранён в облаке'}
+        {serverStatus === 'connected' && syncStatus === 'error' && '● Ошибка облачного сохранения'}
+        {serverStatus === 'error' && '● Нет подключения к серверу'}
+      </div>
 
       {pages[page]}
 
