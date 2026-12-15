@@ -1,6 +1,8 @@
 
-const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
-const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
+const SUPABASE_URL = "https://sgxaqogyowhmgzlxebpd.supabase.co";
+
+const SUPABASE_KEY =
+  "sb_publishable_pBnjwpD3OdToM2FGZDL6rw_lcMvjpSv";
 
 export async function serverRequest(action = "me", params = {}) {
   const initData = window.Telegram?.WebApp?.initData;
@@ -15,7 +17,7 @@ export async function serverRequest(action = "me", params = {}) {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "apikey": SUPABASE_KEY,
+        apikey: SUPABASE_KEY,
       },
       body: JSON.stringify({
         initData,
@@ -28,7 +30,7 @@ export async function serverRequest(action = "me", params = {}) {
   const result = await response.json();
 
   if (!response.ok) {
-    throw new Error(result.error || "Ошибка сервера");
+    throw new Error(result.error || `Ошибка сервера: ${response.status}`);
   }
 
   return result;
@@ -36,6 +38,10 @@ export async function serverRequest(action = "me", params = {}) {
 
 export async function connectTelegram() {
   return serverRequest("me");
+}
+
+export async function saveGame(game_state) {
+  return serverRequest("save_game", { game_state });
 }
 
 export async function createClan(name, tag, description = "") {
@@ -60,13 +66,4 @@ export async function getClanRanking() {
 
 export async function getClans() {
   return serverRequest("clans");
-}
-
-  const result = await response.json();
-
-  if (!response.ok) {
-    throw new Error(result.error || "Ошибка подключения к серверу");
-  }
-
-  return result.player;
 }
